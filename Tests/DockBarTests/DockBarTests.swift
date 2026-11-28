@@ -1074,6 +1074,105 @@ struct DockBarTests {
         try? FileManager.default.removeItem(at: root)
     }
 
+    @Test func emptyWindowsOpensNewWindowAndLaunchFeedback() {
+        let model = TaskbarModel(defaults: freshDefaults())
+        let chromePath = "/Applications/Google Chrome.app"
+        let chromeApp = LiveApp(
+            pid: 88, bundleID: "com.google.Chrome", path: chromePath, name: "Google Chrome", isHidden: false
+        )
+        model.loadSnapshot(apps: [88: chromeApp], windows: [])
+
+        let idle = AppItem(
+            id: "com.google.Chrome",
+            name: "Google Chrome",
+            path: chromePath,
+            bundleID: "com.google.Chrome",
+            pid: 88,
+            isPinned: true,
+            isRunning: true,
+            windowsOnScreen: [],
+            isActive: false,
+            appID: "com.google.Chrome"
+        )
+        model.primaryClick(idle, displayID: screen.displayID, anchor: .zero)
+        #expect(model.lastNewWindowPID == 88)
+        #expect(model.launchingAppIDs.contains("com.google.Chrome"))
+
+        render(AppIconButton(item: idle, displayID: screen.displayID, model: model))
+
+        let otherDisplay = screen.displayID &+ 1
+        let away = window(id: 500, pid: 88, title: "Away", height: 300, display: otherDisplay, minimized: false)
+        model.loadSnapshot(apps: [88: chromeApp], windows: [away])
+        #expect(!model.launchingAppIDs.contains("com.google.Chrome"))
+
+        let stillEmptyOnScreen = AppItem(
+            id: "com.google.Chrome",
+            name: "Google Chrome",
+            path: chromePath,
+            bundleID: "com.google.Chrome",
+            pid: 88,
+            isPinned: true,
+            isRunning: true,
+            windowsOnScreen: [],
+            isActive: false,
+            appID: "com.google.Chrome"
+        )
+        model.primaryClick(stillEmptyOnScreen, displayID: screen.displayID, anchor: .zero)
+        #expect(model.lastNewWindowPID == nil)
+
+        let notRunning = AppItem(
+            id: "com.apple.TextEdit",
+            name: "TextEdit",
+            path: textEditPath,
+            bundleID: "com.apple.TextEdit",
+            pid: nil,
+            isPinned: true,
+            isRunning: false,
+            windowsOnScreen: [],
+            isActive: false,
+            appID: "com.apple.TextEdit"
+        )
+        model.launch(notRunning, on: screen.displayID)
+        #expect(model.launchingAppIDs.contains("com.apple.TextEdit"))
+        let editWindow = window(id: 501, pid: 91, title: "Untitled", height: 220, display: screen.displayID, minimized: false)
+        model.loadSnapshot(
+            apps: [
+                91: LiveApp(
+                    pid: 91, bundleID: "com.apple.TextEdit", path: textEditPath, name: "TextEdit", isHidden: false
+                ),
+            ],
+            windows: [editWindow]
+        )
+        #expect(!model.launchingAppIDs.contains("com.apple.TextEdit"))
+
+        model.newWindow(for: stillEmptyOnScreen, on: screen.displayID)
+        #expect(model.lastNewWindowPID == 88)
+        #expect(model.launchingAppIDs.contains("com.google.Chrome"))
+
+        // Path-keyed pins must still clear once a bundle-ID live app shows a window.
+        let pathPin = Pin(path: chromePath, bundleID: nil, name: "Google Chrome")
+        let pathItem = AppItem(
+            id: chromePath,
+            name: "Google Chrome",
+            path: chromePath,
+            bundleID: "com.google.Chrome",
+            pid: 88,
+            isPinned: true,
+            isRunning: true,
+            windowsOnScreen: [],
+            isActive: false,
+            appID: chromePath
+        )
+        model.loadSnapshot(pins: [pathPin], apps: [88: chromeApp], windows: [])
+        model.primaryClick(pathItem, displayID: screen.displayID, anchor: .zero)
+        #expect(model.launchingAppIDs.contains(chromePath))
+        model.loadSnapshot(
+            pins: [pathPin],
+            apps: [88: chromeApp],
+            windows: [window(id: 502, pid: 88, title: "Tab", height: 400, display: screen.displayID, minimized: false)]
+        )
+        #expect(!model.launchingAppIDs.contains(chromePath))
+    }
 
     private func render<V: View>(_ view: V) {
         let host = NSHostingView(rootView: view)

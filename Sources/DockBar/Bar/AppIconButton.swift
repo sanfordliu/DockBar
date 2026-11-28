@@ -68,6 +68,7 @@ struct AppIconButton: View {
     private func icon(size: CGFloat) -> some View {
         let image = IconCache.shared.icon(for: item.path)
         let tint = item.profileTint.map { Color(red: $0.red, green: $0.green, blue: $0.blue) }
+        let launching = model.launchingAppIDs.contains(item.pinID)
         return Image(nsImage: image)
             .resizable()
             .interpolation(.high)
@@ -85,7 +86,7 @@ struct AppIconButton: View {
                 }
             }
             .compositingGroup()
-            .opacity(item.isRunning ? 1 : 0.55)
+            .modifier(LaunchPulseOpacity(launching: launching, isRunning: item.isRunning))
             .padding(5)
             .overlay(alignment: .bottom) {
                 Capsule()
@@ -109,6 +110,34 @@ struct AppIconButton: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+            }
+        }
+    }
+}
+
+private struct LaunchPulseOpacity: ViewModifier {
+    var launching: Bool
+    var isRunning: Bool
+    @State private var pulse = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(launching ? (pulse ? 1 : 0.55) : (isRunning ? 1 : 0.55))
+            .onAppear { syncPulse() }
+            .onChange(of: launching) { _, _ in syncPulse() }
+    }
+
+    private func syncPulse() {
+        if launching {
+            pulse = false
+            withAnimation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                pulse = false
             }
         }
     }

@@ -32,6 +32,12 @@ final class TaskbarModel {
     var dropVisualIndex: Int?
     /// Set when a click asks to move a window that already exists. Tests read this.
     private(set) var relocatedWindowID: CGWindowID?
+    /// Set when a click opens a new window via ⌘N. Tests read this.
+    private(set) var lastNewWindowPID: pid_t?
+    /// App identities currently waiting for a first window after launch / new window.
+    private(set) var launchingAppIDs: Set<String> = []
+
+    @ObservationIgnored private var launchingTimeoutTasks: [String: Task<Void, Never>] = [:]
 
     private let defaults: UserDefaults
 
@@ -248,13 +254,21 @@ final class TaskbarModel {
             if isFinder(item) {
                 openFinderWindow(on: displayID)
             } else {
-                let previous = Set(self.windows.filter { $0.ownerPID == pid }.map(\.windowID))
-                AXWindowService.shared.activate(pid)
-                steerApp(pid: pid, onto: displayID, previous: previous, moveExisting: true)
+                let hasListed = self.windows.contains { $0.ownerPID == pid && isListedWindow($0) }
+                if hasListed {
+                    lastNewWindowPID = nil
+                    clearLaunching(item.pinID)
+                    let previous = Set(self.windows.filter { $0.ownerPID == pid }.map(\.windowID))
+                    AXWindowService.shared.activate(pid)
+                    steerApp(pid: pid, onto: displayID, previous: previous, moveExisting: true)
+                } else {
+                    openNewWindow(for: item, pid: pid, on: displayID)
+                }
             }
             PreviewCoordinator.shared.hide()
             return
         }
+        clearLaunching(item.pinID)
         if windows.count == 1, let window = windows.first {
             if window.isMinimized || focusedWindowID != window.windowID {
                 AXWindowService.shared.focus(windowID: window.windowID, pid: window.ownerPID)
@@ -285,12 +299,7 @@ final class TaskbarModel {
             launch(item, on: displayID)
             return
         }
-        let previous = Set(windows.filter { $0.ownerPID == pid }.map(\.windowID))
-        AXWindowService.shared.activate(pid)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            Self.postCommandN(to: pid)
-        }
-        steerApp(pid: pid, onto: displayID, previous: previous, moveExisting: false)
+        openNewWindow(for: item, pid: pid, on: displayID)
     }
 
     func isWindowFocused(_ window: WindowInfo) -> Bool {
@@ -545,6 +554,8 @@ final class TaskbarModel {
     }
 
     func launch(_ item: AppItem, on displayID: CGDirectDisplayID) {
+        let appID = item.pinID
+        markLaunching(appID)
         let url = item.bundleURL
         let previous = Set(windows.filter { $0.ownerPID == item.pid }.map(\.windowID))
         guard url.pathExtension == "app" else {
@@ -556,13 +567,90 @@ final class TaskbarModel {
         NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
             if let error {
                 Log.error("Could not open application: \(error.localizedDescription)", path: url.path)
+                Task { @MainActor in
+                    TaskbarModel.shared.clearLaunching(appID)
+                }
+                return
             }
             let pid = app?.processIdentifier
             Task { @MainActor in
-                guard let pid else { return }
+                guard let pid else {
+                    TaskbarModel.shared.clearLaunching(appID)
+                    return
+                }
                 TaskbarModel.shared.steerApp(pid: pid, onto: displayID, previous: previous, moveExisting: true)
             }
         }
+    }
+
+    /// Opens a new document/window in an already-running app (⌘N), then steers it onto the clicked display.
+    private func openNewWindow(for item: AppItem, pid: pid_t, on displayID: CGDirectDisplayID) {
+        let previous = Set(windows.filter { $0.ownerPID == pid }.map(\.windowID))
+        markLaunching(item.pinID)
+        lastNewWindowPID = pid
+        AXWindowService.shared.activate(pid)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            Task { @MainActor in
+                guard AXWindowService.systemChangesAllowed else { return }
+                Self.postCommandN(to: pid)
+            }
+        }
+        steerApp(pid: pid, onto: displayID, previous: previous, moveExisting: false)
+    }
+
+    private func markLaunching(_ appID: String) {
+        launchingAppIDs.insert(appID)
+        launchingTimeoutTasks[appID]?.cancel()
+        launchingTimeoutTasks[appID] = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            self.clearLaunching(appID)
+        }
+    }
+
+    private func clearLaunching(_ appID: String) {
+        launchingAppIDs.remove(appID)
+        launchingTimeoutTasks[appID]?.cancel()
+        launchingTimeoutTasks[appID] = nil
+    }
+
+    private func pruneLaunchingApps() {
+        guard !launchingAppIDs.isEmpty else { return }
+        let ready = launchingAppIDs.filter(hasFinishedLaunching)
+        for appID in ready {
+            clearLaunching(appID)
+        }
+    }
+
+    /// Pins may key by path while live apps key by bundle ID (and the reverse).
+    private func hasFinishedLaunching(_ appID: String) -> Bool {
+        if entriesByScreen.values.contains(where: { row in
+            row.contains { $0.pinID == appID && !$0.windowsOnScreen.isEmpty }
+        }) {
+            return true
+        }
+        let pids = pidsMatchingLaunchID(appID)
+        return !pids.isEmpty && windows.contains { pids.contains($0.ownerPID) && isListedWindow($0) }
+    }
+
+    private func pidsMatchingLaunchID(_ appID: String) -> Set<pid_t> {
+        var pids = Set(
+            liveApps.values
+                .filter { $0.id == appID || $0.path == appID || $0.bundleID == appID }
+                .map(\.pid)
+        )
+        if let pin = pins.first(where: { $0.id == appID || $0.path == appID }) {
+            let path = resolvedPath(for: pin) ?? pin.path
+            for live in liveApps.values
+            where live.id == pin.id
+                || live.path == path
+                || live.path == pin.path
+                || (pin.bundleID != nil && live.bundleID == pin.bundleID)
+            {
+                pids.insert(live.pid)
+            }
+        }
+        return pids
     }
 
     private func cycle(_ item: AppItem) {
@@ -639,6 +727,7 @@ final class TaskbarModel {
             map[screen.displayID] = makeEntries(for: screen.displayID)
         }
         entriesByScreen = map
+        pruneLaunchingApps()
         onChange?()
     }
 
