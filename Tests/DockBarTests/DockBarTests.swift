@@ -1174,6 +1174,103 @@ struct DockBarTests {
         #expect(!model.launchingAppIDs.contains(chromePath))
     }
 
+    @Test func launchFeedbackClearsAcrossPathAndBundleAliases() {
+        let model = TaskbarModel(defaults: freshDefaults())
+        let slackPath = "/Applications/Slack.app"
+        let slackBundle = "com.tinyspeck.slackmacgap"
+        let slackApp = LiveApp(
+            pid: 120, bundleID: slackBundle, path: slackPath, name: "Slack", isHidden: false
+        )
+        let bundlePin = Pin(path: slackPath, bundleID: slackBundle, name: "Slack")
+        let pathOnlyItem = AppItem(
+            id: slackPath,
+            name: "Slack",
+            path: slackPath,
+            bundleID: slackBundle,
+            pid: nil,
+            isPinned: true,
+            isRunning: false,
+            windowsOnScreen: [],
+            isActive: false,
+            appID: slackPath
+        )
+
+        // Path-keyed launch must clear once the bundle-keyed pin shows a window (Electron apps).
+        model.loadSnapshot(pins: [Pin(path: slackPath, bundleID: nil, name: "Slack")], apps: [:], windows: [])
+        model.launch(pathOnlyItem, on: screen.displayID)
+        #expect(model.launchingAppIDs.contains(slackPath))
+        #expect(model.isLaunching(pathOnlyItem))
+
+        let slackWindow = window(
+            id: 700, pid: 120, title: "Slack", height: 500, display: screen.displayID, minimized: false
+        )
+        model.loadSnapshot(pins: [bundlePin], apps: [120: slackApp], windows: [slackWindow])
+        #expect(model.launchingAppIDs.isEmpty)
+        let bundleItem = AppItem(
+            id: slackBundle,
+            name: "Slack",
+            path: slackPath,
+            bundleID: slackBundle,
+            pid: 120,
+            isPinned: true,
+            isRunning: true,
+            windowsOnScreen: [slackWindow],
+            isActive: true,
+            appID: slackBundle
+        )
+        #expect(!model.isLaunching(bundleItem))
+        #expect(!model.isLaunching(pathOnlyItem))
+        render(AppIconButton(item: bundleItem, displayID: screen.displayID, model: model))
+
+        // Bundle-keyed launch clears when only a path identity is still in launchingAppIDs.
+        let cursorPath = "/Applications/Cursor.app"
+        let cursorBundle = "com.todesktop.230313mzl4w4u92"
+        let cursorApp = LiveApp(
+            pid: 121, bundleID: cursorBundle, path: cursorPath, name: "Cursor", isHidden: false
+        )
+        let cursorPathPin = Pin(path: cursorPath, bundleID: nil, name: "Grok Build")
+        let cursorPathItem = AppItem(
+            id: cursorPath,
+            name: "Grok Build",
+            path: cursorPath,
+            bundleID: cursorBundle,
+            pid: 121,
+            isPinned: true,
+            isRunning: true,
+            windowsOnScreen: [],
+            isActive: false,
+            appID: cursorPath
+        )
+        model.loadSnapshot(pins: [cursorPathPin], apps: [121: cursorApp], windows: [])
+        model.primaryClick(cursorPathItem, displayID: screen.displayID, anchor: .zero)
+        #expect(model.launchingAppIDs.contains(cursorPath))
+        #expect(model.isLaunching(cursorPathItem))
+
+        let cursorWindow = window(
+            id: 701, pid: 121, title: "Grok Build", height: 640, display: screen.displayID, minimized: false
+        )
+        model.loadSnapshot(
+            pins: [Pin(path: cursorPath, bundleID: cursorBundle, name: "Cursor")],
+            apps: [121: cursorApp],
+            windows: [cursorWindow]
+        )
+        #expect(model.launchingAppIDs.isEmpty)
+        let cursorBundleItem = AppItem(
+            id: cursorBundle,
+            name: "Cursor",
+            path: cursorPath,
+            bundleID: cursorBundle,
+            pid: 121,
+            isPinned: true,
+            isRunning: true,
+            windowsOnScreen: [cursorWindow],
+            isActive: true,
+            appID: cursorBundle
+        )
+        #expect(!model.isLaunching(cursorBundleItem))
+        render(AppIconButton(item: cursorBundleItem, displayID: screen.displayID, model: model))
+    }
+
     private func render<V: View>(_ view: V) {
         let host = NSHostingView(rootView: view)
         host.frame = NSRect(x: 0, y: 0, width: 640, height: 200)
