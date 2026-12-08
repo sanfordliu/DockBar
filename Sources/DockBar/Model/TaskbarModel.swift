@@ -598,20 +598,38 @@ final class TaskbarModel {
         steerApp(pid: pid, onto: displayID, previous: previous, moveExisting: false)
     }
 
+    /// True when this icon should show launch pulse, including path↔bundle aliases.
+    func isLaunching(_ item: AppItem) -> Bool {
+        launchingAppIDs.contains { launchIDsMatch($0, item) }
+    }
+
     private func markLaunching(_ appID: String) {
-        launchingAppIDs.insert(appID)
+        var next = launchingAppIDs
+        next.insert(appID)
+        launchingAppIDs = next
         launchingTimeoutTasks[appID]?.cancel()
         launchingTimeoutTasks[appID] = Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
             self.clearLaunching(appID)
         }
+        Log.info("Launch feedback on for \(appID)")
     }
 
     private func clearLaunching(_ appID: String) {
-        launchingAppIDs.remove(appID)
-        launchingTimeoutTasks[appID]?.cancel()
-        launchingTimeoutTasks[appID] = nil
+        let matched = launchingAppIDs.filter { launchIDsMatch($0, appID) }
+        guard !matched.isEmpty || launchingAppIDs.contains(appID) else {
+            launchingTimeoutTasks[appID]?.cancel()
+            launchingTimeoutTasks[appID] = nil
+            return
+        }
+        let removing = matched.union([appID])
+        launchingAppIDs = launchingAppIDs.subtracting(removing)
+        for id in removing {
+            launchingTimeoutTasks[id]?.cancel()
+            launchingTimeoutTasks[id] = nil
+        }
+        Log.info("Launch feedback cleared for \(appID)")
     }
 
     private func pruneLaunchingApps() {
@@ -625,7 +643,9 @@ final class TaskbarModel {
     /// Pins may key by path while live apps key by bundle ID (and the reverse).
     private func hasFinishedLaunching(_ appID: String) -> Bool {
         if entriesByScreen.values.contains(where: { row in
-            row.contains { $0.pinID == appID && !$0.windowsOnScreen.isEmpty }
+            row.contains { item in
+                launchIDsMatch(appID, item) && !item.windowsOnScreen.isEmpty
+            }
         }) {
             return true
         }
@@ -636,21 +656,54 @@ final class TaskbarModel {
     private func pidsMatchingLaunchID(_ appID: String) -> Set<pid_t> {
         var pids = Set(
             liveApps.values
-                .filter { $0.id == appID || $0.path == appID || $0.bundleID == appID }
+                .filter { launchIDsMatch(appID, $0) }
                 .map(\.pid)
         )
-        if let pin = pins.first(where: { $0.id == appID || $0.path == appID }) {
+        if let pin = pins.first(where: { launchIDsMatch(appID, $0) }) {
             let path = resolvedPath(for: pin) ?? pin.path
-            for live in liveApps.values
-            where live.id == pin.id
-                || live.path == path
-                || live.path == pin.path
-                || (pin.bundleID != nil && live.bundleID == pin.bundleID)
-            {
+            for live in liveApps.values where launchIDsMatch(live, pin: pin, resolvedPath: path) {
                 pids.insert(live.pid)
             }
         }
         return pids
+    }
+
+    private func launchIDsMatch(_ launchID: String, _ item: AppItem) -> Bool {
+        normalizedLaunchID(launchID) == normalizedLaunchID(item.pinID)
+            || normalizedLaunchID(launchID) == normalizedLaunchID(item.id)
+            || normalizedLaunchID(launchID) == normalizedLaunchID(item.path)
+            || (item.bundleID.map { normalizedLaunchID(launchID) == normalizedLaunchID($0) } ?? false)
+    }
+
+    private func launchIDsMatch(_ a: String, _ b: String) -> Bool {
+        normalizedLaunchID(a) == normalizedLaunchID(b)
+    }
+
+    private func launchIDsMatch(_ launchID: String, _ live: LiveApp) -> Bool {
+        normalizedLaunchID(launchID) == normalizedLaunchID(live.id)
+            || normalizedLaunchID(launchID) == normalizedLaunchID(live.path)
+            || (live.bundleID.map { normalizedLaunchID(launchID) == normalizedLaunchID($0) } ?? false)
+    }
+
+    private func launchIDsMatch(_ launchID: String, _ pin: Pin) -> Bool {
+        normalizedLaunchID(launchID) == normalizedLaunchID(pin.id)
+            || normalizedLaunchID(launchID) == normalizedLaunchID(pin.path)
+            || (pin.bundleID.map { normalizedLaunchID(launchID) == normalizedLaunchID($0) } ?? false)
+    }
+
+    private func launchIDsMatch(_ live: LiveApp, pin: Pin, resolvedPath: String) -> Bool {
+        launchIDsMatch(live.id, pin.id)
+            || normalizedLaunchID(live.path) == normalizedLaunchID(resolvedPath)
+            || normalizedLaunchID(live.path) == normalizedLaunchID(pin.path)
+            || (pin.bundleID != nil && live.bundleID == pin.bundleID)
+    }
+
+    /// Bundle IDs compare as-is; paths compare after symlink resolution so Electron apps match.
+    private func normalizedLaunchID(_ id: String) -> String {
+        if id.contains("/") {
+            return URL(fileURLWithPath: id).resolvingSymlinksInPath().path
+        }
+        return id
     }
 
     private func cycle(_ item: AppItem) {

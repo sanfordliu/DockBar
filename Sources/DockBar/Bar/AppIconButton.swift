@@ -68,7 +68,7 @@ struct AppIconButton: View {
     private func icon(size: CGFloat) -> some View {
         let image = IconCache.shared.icon(for: item.path)
         let tint = item.profileTint.map { Color(red: $0.red, green: $0.green, blue: $0.blue) }
-        let launching = model.launchingAppIDs.contains(item.pinID)
+        let launching = model.isLaunching(item)
         return Image(nsImage: image)
             .resizable()
             .interpolation(.high)
@@ -118,28 +118,30 @@ struct AppIconButton: View {
 private struct LaunchPulseOpacity: ViewModifier {
     var launching: Bool
     var isRunning: Bool
+
+    func body(content: Content) -> some View {
+        // Tear the forever animation out of the tree when launching ends. Leaving
+        // `repeatForever` on a retained `@State` can keep opacity pulsing after clear.
+        if launching {
+            content.modifier(LaunchingPulse())
+        } else {
+            content.opacity(isRunning ? 1 : 0.55)
+        }
+    }
+}
+
+private struct LaunchingPulse: ViewModifier {
     @State private var pulse = false
 
     func body(content: Content) -> some View {
         content
-            .opacity(launching ? (pulse ? 1 : 0.55) : (isRunning ? 1 : 0.55))
-            .onAppear { syncPulse() }
-            .onChange(of: launching) { _, _ in syncPulse() }
-    }
-
-    private func syncPulse() {
-        if launching {
-            pulse = false
-            withAnimation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true)) {
-                pulse = true
-            }
-        } else {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
+            .opacity(pulse ? 1 : 0.55)
+            .onAppear {
                 pulse = false
+                withAnimation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
             }
-        }
     }
 }
 
